@@ -17,7 +17,7 @@ from metahq_core.util.supported import get_database_version, get_log_dir, suppor
 from metahq_cli.logger import setup_logger
 from metahq_cli.retrieval_builder import Builder
 from metahq_cli.retriever import Retriever
-from metahq_cli.util.checkers import resolve_outdir
+from metahq_cli.util.checkers import check_if_txt, resolve_outdir
 from metahq_cli.util.common_args import (
     logging_args,
     ontology_retrieval_args,
@@ -36,17 +36,33 @@ def validate_age_terms(ctx, param, value: str) -> str:
     (e.g. `fetus,adult`), or a path to a text file of age groups. A plain
     `click.Choice` only accepts one value, which rejected the documented
     comma-separated form.
+
+    For a text file, every non-blank line is checked against the supported
+    age groups and the path is returned unchanged for downstream loading.
     """
-    if value == "all" or Path(value).is_file():
+    if value == "all":
         return value
 
-    bad = [term for term in value.split(",") if term.strip() not in AGE_GROUPS]
+    if Path(value).is_file():
+        terms = [term for term in check_if_txt(value) if term]
+        if not terms:
+            raise click.BadParameter(f"{value} contains no age groups.")
+        _raise_unsupported_age_terms([t for t in terms if t not in AGE_GROUPS])
+        return value
+
+    _raise_unsupported_age_terms(
+        [term for term in value.split(",") if term.strip() not in AGE_GROUPS]
+    )
+    return ",".join(term.strip() for term in value.split(","))
+
+
+def _raise_unsupported_age_terms(bad: list[str]) -> None:
+    """Raise a click.BadParameter listing unsupported age groups, if any."""
     if bad:
         raise click.BadParameter(
             f"{', '.join(bad)} not in supported age groups: "
             f"{', '.join(AGE_GROUPS + ['all'])}."
         )
-    return ",".join(term.strip() for term in value.split(","))
 
 
 def check_direct(mode: str, direct: bool, verbose: bool, logger) -> str:

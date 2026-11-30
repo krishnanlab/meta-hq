@@ -400,6 +400,67 @@ class TestBuilder:
         assert result.terms == ["fetus", "adult"]
         assert result.ontology == "age"
 
+    def test_make_age_curation_accepts_terms_file_without_error(
+        self, builder, tmp_path
+    ):
+        """regression: a valid terms file must not log 'Invalid input'"""
+        terms_file = tmp_path / "ages.txt"
+        terms_file.write_text("elderly_adult\ninfant\nfetus\n")
+
+        result = builder.make_age_curation(str(terms_file), "direct")
+
+        assert result.terms == ["elderly_adult", "infant", "fetus"]
+        assert result.ontology == "age"
+        builder.log.error.assert_not_called()
+
+    def test_make_age_curation_drops_blank_lines_from_terms_file(
+        self, builder, tmp_path
+    ):
+        """test blank lines in a terms file do not become empty terms"""
+        terms_file = tmp_path / "ages.txt"
+        terms_file.write_text("fetus\n\nadult\n\n")
+
+        result = builder.make_age_curation(str(terms_file), "direct")
+
+        assert result.terms == ["fetus", "adult"]
+        builder.log.error.assert_not_called()
+
+    def test_make_sex_curation_accepts_terms_file_without_error(
+        self, builder, tmp_path
+    ):
+        """regression: a valid sex terms file must not log 'Invalid input'"""
+        terms_file = tmp_path / "sexes.txt"
+        terms_file.write_text("male\nfemale\n")
+
+        result = builder.make_sex_curation(str(terms_file), "direct")
+
+        assert result.terms == ["M", "F"]
+        assert result.ontology == "sex"
+        builder.log.error.assert_not_called()
+
+    @patch("metahq_cli.retrieval_builder.check_if_txt", autospec=True)
+    def test_make_age_curation_logs_error_on_unsupported_input_type(
+        self, mock_check_txt, builder
+    ):
+        """test an input that is neither 'all', a string, nor a list logs an error"""
+        mock_check_txt.return_value = None
+
+        builder.make_age_curation("weird", "direct")
+
+        builder.log.error.assert_called_once_with("Invalid input: %s", "weird")
+
+    @patch("metahq_cli.retrieval_builder.check_if_txt", autospec=True)
+    def test_make_sex_curation_logs_error_on_unsupported_input_type(
+        self, mock_check_txt, builder
+    ):
+        """test an input that is neither 'all', a string, nor a list logs an error"""
+        mock_check_txt.return_value = None
+
+        with pytest.raises(TypeError):
+            builder.make_sex_curation("weird", "direct")
+
+        builder.log.error.assert_called_once_with("Invalid input: %s", "weird")
+
     def test_curation_config_delegates_to_make_sex_curation(self, builder):
         """test curation_config calls make_sex_curation for sex ontology"""
         with patch.object(builder, "make_sex_curation") as mock_sex:

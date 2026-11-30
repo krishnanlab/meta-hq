@@ -313,6 +313,10 @@ class Builder:
         elif isinstance(_terms, str):
             _terms = _terms.split(",")
 
+        elif isinstance(_terms, list):
+            # loaded from a .txt file; drop blank lines
+            _terms = [term for term in _terms if term]
+
         else:
             self.log.error("Invalid input: %s", terms)
 
@@ -330,6 +334,10 @@ class Builder:
 
         elif isinstance(_terms, str):
             _terms = _terms.split(",")
+
+        elif isinstance(_terms, list):
+            # loaded from a .txt file; drop blank lines
+            _terms = [term for term in _terms if term]
 
         else:
             self.log.error("Invalid input: %s", terms)
