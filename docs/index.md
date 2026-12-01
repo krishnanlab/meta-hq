@@ -1,6 +1,6 @@
 # MetaHQ Documentation
 
-MetaHQ is a hub for **high-quality annotations** of public omics samples and
+MetaHQ is a hub for **high-quality annotations** of public transcriptomics samples and
 studies. It gathers tissue, disease, sex and age annotations that researchers
 curated by hand for samples in GEO and SRA, maps them to shared ontologies
 (UBERON/CL, MONDO), and lets you query them from the command line as tables or

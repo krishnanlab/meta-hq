@@ -33,11 +33,14 @@ MetaHQ can reason about related terms; sex and age use fixed values.
 | Attribute | Values | `retrieve` subcommand |
 | --- | --- | --- |
 | tissue (and cell type) | [UBERON](https://www.ebi.ac.uk/ols4/ontologies/uberon) and [CL](https://www.ebi.ac.uk/ols4/ontologies/cl) term IDs, e.g. `UBERON:0000948` (heart) | `metahq retrieve tissues` |
-| disease | [MONDO](https://www.ebi.ac.uk/ols4/ontologies/mondo) term IDs, e.g. `MONDO:0004994` (cardiomyopathy). `MONDO:0000000` marks a healthy control | `metahq retrieve diseases` |
+| disease | [MONDO](https://www.ebi.ac.uk/ols4/ontologies/mondo) term IDs, e.g. `MONDO:0004994` (cardiomyopathy). `MONDO:0000000` marks a control sample | `metahq retrieve diseases` |
 | sex | `M`, `F` (also accepts `male`, `female`, `PATO:0000384`, `PATO:0000383`) | `metahq retrieve sex` |
 | age | `fetus`, `infant`, `child`, `adolescent`, `adult`, `older_adult`, `elderly_adult` | `metahq retrieve age` |
 
 Use `metahq search` to turn free text such as "heart attack" into term IDs.
+
+- **Important note**: Not all control samples are healthy. A control sample is simply a sample that
+was used as part of a reference group within a study.
 
 ### Levels: samples and series
 
@@ -53,7 +56,7 @@ annotation records:
 
 Every annotation carries an evidence code:
 
-- `expert` (`expert-curated`): assigned by curators reading the study.
+- `expert` (`expert-curated`): assigned by curators reading sample or study metadata.
 - `crowd` (`crowd-sourced`): assigned through crowd-sourcing (CREEDS).
 
 `--filters ecode=expert` keeps only expert annotations, `ecode=any` keeps both.

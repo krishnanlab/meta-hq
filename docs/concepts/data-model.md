@@ -168,4 +168,4 @@ JSON results are keyed by term:
   [refine.bio](https://www.refine.bio/) dataset for your samples, or the
   `srx`/`srp` IDs to fetch reads from SRA.
 - Annotations for attributes other than tissue, disease, sex and age.
-- Predicted labels: every annotation comes from a curated source.
+- Propagated annotations and labels: only direct, curated annotations are stored. Propagation is performed at runtime.
