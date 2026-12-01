@@ -213,14 +213,7 @@ class Ontology:
         self.logger = setup_logger("metahq_build.ontology")
 
     def get_class_dict(self):
-        """
-        Fills the _class_dict attribute with id: name pairs.
-
-        Arguments:
-            verbose (bool):
-                If True, will print redundant terms.
-
-        """
+        """Fills the _class_dict attribute with id: name pairs."""
         for entry in self.entries:
             self._class_dict[entry.id] = entry.name.lower()
 
