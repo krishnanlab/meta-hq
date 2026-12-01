@@ -1,14 +1,116 @@
-name: Build Binaries & Release
+name: Release
+
+# Real release:  git tag vX.Y.Z && git push origin vX.Y.Z
+#   metahq-core and metahq-cli take their version from that tag (hatch-vcs),
+#   and metahq-cli is pinned to metahq-core==X.Y.Z at build time. Nothing is
+#   uploaded to PyPI until every build below has succeeded.
+#
+# Dry run:  Actions tab -> Release -> "Run workflow" (pick a branch)
+#   Runs the same builds and checks, uploads to TestPyPI instead of PyPI,
+#   installs the result back from TestPyPI as a smoke test, and does NOT
+#   create a GitHub Release.
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Version to upload to TestPyPI, e.g. 1.3.1rc1. Leave empty for
+          <next patch>.dev<run id>. TestPyPI never accepts the same version twice.
+        required: false
+        default: ""
 
 jobs:
-  build:
-    name: Build on ${{ matrix.os }}
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      # Only set for dry runs; forces hatch-vcs to use this exact version.
+      pretend: ${{ steps.version.outputs.pretend }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = "push" ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "pretend=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          else
+            last_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
+            IFS=. read -r major minor patch <<< "${last_tag#v}"
+            version="${major}.${minor}.$((patch + 1)).dev${GITHUB_RUN_ID}"
+          fi
+
+          # Public PEP 440 versions only (no "+local" part; (Test)PyPI rejects those).
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]; then
+            echo "::error::Invalid dry-run version '$version'"
+            exit 1
+          fi
+          echo "Dry-run version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "pretend=$version" >> "$GITHUB_OUTPUT"
+
+  dists:
+    name: Build Python distributions
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.version.outputs.pretend }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # hatch-vcs needs tags/history to compute the version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build packages
+        run: |
+          uv build packages/core --out-dir dist/
+          uv build packages/cli --out-dir dist/
+
+      - name: Check versions and the metahq-core pin
+        env:
+          EVENT: ${{ github.event_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ "$EVENT" = "push" ]; then
+            python .github/scripts/check_release_versions.py dist/ --tag "$GITHUB_REF_NAME"
+          else
+            python .github/scripts/check_release_versions.py dist/ --version "$VERSION"
+          fi
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dists
+          path: dist/
+
+  binaries:
+    name: Build binary on ${{ matrix.os }}
+    needs: version
     runs-on: ${{ matrix.os }}
+    env:
+      SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.version.outputs.pretend }}
     strategy:
       matrix:
         include:
@@ -25,16 +127,20 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # hatch-vcs needs tags/history to compute the version
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # Install core and cli together from the checked-out source, so the
+      # binary never depends on metahq-core already being on PyPI.
       - name: Install dependencies
         run: |
           pip install pyinstaller
-          pip install -e packages/cli
+          pip install ./packages/core ./packages/cli
 
       - name: Build binary
         run: pyinstaller metahq-cli.spec
@@ -55,30 +161,114 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: dist/${{ matrix.artifact_name }}
 
-  release:
-    name: Create GitHub Release
-    needs: build
+  # ---- Dry run only ---------------------------------------------------------
+
+  publish-testpypi:
+    name: Publish to TestPyPI (dry run)
+    if: github.event_name == 'workflow_dispatch'
+    needs: [dists, binaries]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/metahq-cli/
+    permissions:
+      id-token: write # TestPyPI trusted publishing (no API token needed)
+
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: python-dists
+          path: dist/
+
+      - name: Publish metahq-core and metahq-cli to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  smoke-test-testpypi:
+    name: Install from TestPyPI (dry run)
+    needs: [version, publish-testpypi]
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Build packages
+      # metahq packages come from TestPyPI; their third-party dependencies
+      # come from the real PyPI. Retry because new uploads take a little
+      # while to appear in TestPyPI's index.
+      - name: Install metahq-cli from TestPyPI
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          uv build packages/core
-          uv build packages/cli
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if pip install --no-cache-dir \
+                --index-url https://test.pypi.org/simple/ \
+                --extra-index-url https://pypi.org/simple/ \
+                "metahq-cli==$VERSION"; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 30s"
+            sleep 30
+          done
+          exit 1
+
+      - name: Check installed versions and the CLI
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python -c "
+          import os, metahq_core, metahq_cli
+          v = os.environ['VERSION']
+          assert metahq_core.__version__ == v, metahq_core.__version__
+          assert metahq_cli.__version__ == v, metahq_cli.__version__
+          print('metahq-core and metahq-cli', v)
+          "
+          metahq --help
+
+  # ---- Real release only (tag push) ----------------------------------------
+
+  publish-pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'push'
+    needs: [dists, binaries]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/metahq-cli/
+    permissions:
+      id-token: write # PyPI trusted publishing (no API token needed)
+
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: python-dists
+          path: dist/
+
+      - name: Publish metahq-core and metahq-cli
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  release:
+    name: Create GitHub Release
+    if: github.event_name == 'push'
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist/
 
-      - name: Create release and upload binaries
+      - name: Create release and upload files
         uses: softprops/action-gh-release@v2
         with:
           files: dist/**/*

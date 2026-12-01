@@ -59,11 +59,21 @@ test = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
+# The version comes from the latest `vX.Y.Z` git tag, which is the single
+# source of truth shared with metahq-cli. Release by pushing a tag.
 [tool.hatch.version]
-path = "src/metahq_core/__init__.py"
+source = "vcs"
+raw-options = { root = "../..", git_describe_command = "git describe --dirty --tags --long --match v[0-9]*" }
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/metahq_core/_version.py"
+
+[tool.uv]
+# Rebuild the editable install (refreshing its version) on new commits/tags.
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/.git", "/__pycache__", "*.pyc"]
