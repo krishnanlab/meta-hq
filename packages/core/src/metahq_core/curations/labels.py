@@ -105,7 +105,7 @@ class Labels(BaseCuration):
         Arguments:
             new (pl.DataFrame):
                 A DataFrame of additional group IDs to join on the selected column.
-            on (str: list[str]):
+            on (str | list[str]):
                 A group column or list of group columns to join on.
 
         Returns:
