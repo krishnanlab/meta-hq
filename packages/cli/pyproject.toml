@@ -1,8 +1,10 @@
 [project]
 name = "metahq-cli"
-dynamic = ["version"]
+# `dependencies` is filled in by hatch_build.py so the metahq-core pin always
+# matches this package's own version. Edit the dependency list there.
+dynamic = ["version", "dependencies"]
 description = "The meta-hq CLI."
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 readme = "README.md"
 authors = [
     {name = "Parker Hicks", email = "parker.hicks@cuanschutz.edu"},
@@ -15,19 +17,9 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
-]
-
-dependencies = [
-    "certifi>=2026.10.19",
-    "click>=8.3.0",
-    "metahq-core==1.3.0",
-    "rich>=13.0.0",
-    "requests>=2.34.2",
-    "urllib3>=2.8.0",
 ]
 
 [project.optional-dependencies]
@@ -56,15 +48,24 @@ test = [
 metahq = "metahq_cli.main:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs", "packaging"]
 build-backend = "hatchling.build"
 
+# The version comes from the latest `vX.Y.Z` git tag, which is the single
+# source of truth shared with metahq-core. Release by pushing a tag.
 [tool.hatch.version]
-path = "src/metahq_cli/__init__.py"
+source = "vcs"
+raw-options = { root = "../..", git_describe_command = "git describe --dirty --tags --long --match v[0-9]*" }
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/metahq_cli/_version.py"
+
+# Loads hatch_build.py, which sets `dependencies` (including the core pin).
+[tool.hatch.metadata.hooks.custom]
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/.git", "/__pycache__", "*.pyc"]
-include = ["src/metahq_cli"]
+include = ["src/metahq_cli", "hatch_build.py"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/metahq_cli"]
@@ -89,6 +90,14 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+
+[tool.uv]
+# Rebuild the editable install (refreshing its version) on new commits/tags.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "hatch_build.py" },
+    { git = { commit = true, tags = true } },
+]
 
 [tool.uv.sources]
 metahq-core = { workspace = true }
