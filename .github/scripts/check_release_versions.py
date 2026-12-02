@@ -9,7 +9,7 @@ or against an explicit version (used by TestPyPI dry runs):
     python .github/scripts/check_release_versions.py dist/ --version 1.3.1.dev123
 
 Fails (exit 1) unless:
-- a tag, if given, looks like ``vX.Y.Z``,
+- a tag, if given, looks like ``vX.Y.Z`` or a pre-release ``vX.Y.Z{a,b,rc}N``,
 - there is exactly one metahq-core and one metahq-cli wheel in the directory,
 - both wheels have the expected version, and
 - the metahq-cli wheel requires exactly ``metahq-core==<expected version>``.
@@ -21,7 +21,11 @@ import zipfile
 from email.parser import Parser
 from pathlib import Path
 
-TAG_PATTERN = re.compile(r"^v(\d+\.\d+\.\d+)$")
+# Final releases (v1.4.0) and pre-releases (v1.4.0a1, v1.4.0b1, v1.4.0rc1), in
+# canonical PEP 440 form so the tag matches the wheel version character for
+# character. Keep in sync with the tag check in .github/workflows/release.yml.
+TAG_PATTERN = re.compile(r"^v(\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?)$")
+TAG_FORMS = "vX.Y.Z or vX.Y.Z{a,b,rc}N (e.g. v1.4.0, v1.4.0rc1)"
 
 
 def read_metadata(wheel: Path) -> dict[str, list[str]]:
@@ -44,8 +48,13 @@ def find_wheel(dist: Path, prefix: str) -> Path:
 
 
 def version_from_tag(tag: str) -> str | None:
-    """Return ``X.Y.Z`` for a ``vX.Y.Z`` tag, or None if the tag is malformed."""
-    match = TAG_PATTERN.match(tag)
+    """Return the version for a release tag, or None if the tag is malformed.
+
+    ``v1.4.0`` gives ``1.4.0`` and ``v1.4.0rc1`` gives ``1.4.0rc1``. Non-canonical
+    spellings such as ``v1.4.0-rc.1`` are rejected, because the built wheel
+    would be normalized to ``1.4.0rc1`` and no longer match the tag.
+    """
+    match = TAG_PATTERN.fullmatch(tag)
     return match.group(1) if match else None
 
 
@@ -74,14 +83,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("dist", type=Path, help="directory containing the wheels")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--tag", help="release tag, must look like vX.Y.Z")
+    group.add_argument("--tag", help=f"release tag, must look like {TAG_FORMS}")
     group.add_argument("--version", help="expected version, e.g. 1.3.1.dev123")
     args = parser.parse_args()
 
     if args.tag is not None:
         expected = version_from_tag(args.tag)
         if expected is None:
-            raise SystemExit(f"ERROR: Tag {args.tag!r} is not of the form vX.Y.Z")
+            raise SystemExit(f"ERROR: Tag {args.tag!r} must look like {TAG_FORMS}")
     else:
         expected = args.version
 

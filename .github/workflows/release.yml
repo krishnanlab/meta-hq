@@ -3,7 +3,9 @@ name: Release
 # Real release:  git tag vX.Y.Z && git push origin vX.Y.Z
 #   metahq-core and metahq-cli take their version from that tag (hatch-vcs),
 #   and metahq-cli is pinned to metahq-core==X.Y.Z at build time. Nothing is
-#   uploaded to PyPI until every build below has succeeded.
+#   uploaded to PyPI until every build below has succeeded. Pre-release tags
+#   (vX.Y.ZaN, vX.Y.ZbN, vX.Y.ZrcN) also go to PyPI, and their GitHub Release
+#   is marked as a pre-release.
 #
 # Dry run:  Actions tab -> Release -> "Run workflow" (pick a branch)
 #   Runs the same builds and checks, uploads to TestPyPI instead of PyPI,
@@ -19,7 +21,8 @@ on:
       version:
         description: >-
           Version to upload to TestPyPI, e.g. 1.3.1rc1. Leave empty for
-          <next patch>.dev<run id>. TestPyPI never accepts the same version twice.
+          <next patch>.dev<run id><run attempt>. TestPyPI never accepts the
+          same version twice, so a typed version can't be re-run.
         required: false
         default: ""
 
@@ -29,8 +32,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      # Only set for dry runs; forces hatch-vcs to use this exact version.
-      pretend: ${{ steps.version.outputs.pretend }}
+      # Forces hatch-vcs to build exactly this version. Set for tag pushes too:
+      # all our tags are lightweight, so if two tags point at the same commit
+      # (e.g. v1.4.0rc1 and v1.4.0) git describe could pick the wrong one.
+      pretend: ${{ steps.version.outputs.version }}
+      # "true" for aN / bN / rcN versions; marks the GitHub Release as a pre-release.
+      prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
       - uses: actions/checkout@v4
@@ -44,27 +51,41 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ "$EVENT" = "push" ]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "pretend=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ -n "$INPUT_VERSION" ]; then
+            # Same rule as TAG_PATTERN in .github/scripts/check_release_versions.py.
+            if ! [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?)$ ]]; then
+              echo "::error::Tag '$GITHUB_REF_NAME' must look like vX.Y.Z or vX.Y.Z{a,b,rc}N (e.g. v1.4.0, v1.4.0rc1)"
+              exit 1
+            fi
+            version="${BASH_REMATCH[1]}"
+          elif [ -n "$INPUT_VERSION" ]; then
             version="$INPUT_VERSION"
           else
+            # <next patch>.dev<run id><attempt>: "Re-run all jobs" gets a fresh
+            # version, since TestPyPI never accepts the same version twice.
             last_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
-            IFS=. read -r major minor patch <<< "${last_tag#v}"
-            version="${major}.${minor}.$((patch + 1)).dev${GITHUB_RUN_ID}"
+            if ! [[ "$last_tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+              echo "::error::Cannot read X.Y.Z from latest tag '$last_tag'"
+              exit 1
+            fi
+            major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+            version="${major}.${minor}.$((patch + 1)).dev${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
           fi
 
           # Public PEP 440 versions only (no "+local" part; (Test)PyPI rejects those).
           if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]; then
-            echo "::error::Invalid dry-run version '$version'"
+            echo "::error::Invalid version '$version'"
             exit 1
           fi
-          echo "Dry-run version: $version"
+
+          if [[ "$version" =~ (a|b|rc)[0-9]+ ]]; then
+            prerelease=true
+          else
+            prerelease=false
+          fi
+
+          echo "Version: $version (pre-release: $prerelease)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "pretend=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
   dists:
     name: Build Python distributions
@@ -197,24 +218,32 @@ jobs:
         with:
           python-version: "3.12"
 
-      # metahq packages come from TestPyPI; their third-party dependencies
-      # come from the real PyPI. Retry because new uploads take a little
-      # while to appear in TestPyPI's index.
-      - name: Install metahq-cli from TestPyPI
+      # Only our two wheels come from TestPyPI. Anyone can upload to TestPyPI,
+      # so third-party dependencies must never be resolved from it. Retry
+      # because new uploads take a little while to appear in TestPyPI's index.
+      - name: Download metahq wheels from TestPyPI
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if pip install --no-cache-dir \
+            if pip download --no-cache-dir --no-deps --only-binary=:all: \
                 --index-url https://test.pypi.org/simple/ \
-                --extra-index-url https://pypi.org/simple/ \
-                "metahq-cli==$VERSION"; then
+                --dest testpypi-wheels \
+                "metahq-core==$VERSION" "metahq-cli==$VERSION"; then
               exit 0
             fi
             echo "Attempt $attempt failed; retrying in 30s"
             sleep 30
           done
           exit 1
+
+      # The local wheels satisfy metahq-cli and its metahq-core==<version> pin
+      # (so the pin is still exercised); everything else comes from PyPI only.
+      - name: Install metahq wheels with dependencies from PyPI
+        run: |
+          pip install --no-cache-dir \
+            --index-url https://pypi.org/simple/ \
+            testpypi-wheels/*.whl
 
       - name: Check installed versions and the CLI
         env:
@@ -255,7 +284,7 @@ jobs:
   release:
     name: Create GitHub Release
     if: github.event_name == 'push'
-    needs: publish-pypi
+    needs: [version, publish-pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -273,5 +302,8 @@ jobs:
         with:
           files: dist/**/*
           generate_release_notes: true
+          # Pre-releases (aN / bN / rcN) must not become the "Latest" release.
+          prerelease: ${{ needs.version.outputs.prerelease }}
+          make_latest: ${{ needs.version.outputs.prerelease == 'true' && 'false' || 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
